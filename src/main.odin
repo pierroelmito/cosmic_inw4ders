@@ -488,7 +488,6 @@ update_gameover :: proc() {
 @(export)
 update_context :: proc() {
 	g.frame += 1
-	//g.frame += rand.int31() % 4
 	switch g.state {
 	case State.Menu:
 		update_menu()
