@@ -6,11 +6,48 @@ import "base:runtime"
 import "core:math"
 import "core:math/rand"
 
+default_context: runtime.Context
+rnd_context: u32 = 1234
+
+mito_random_generator_proc :: proc(data: rawptr, mode: runtime.Random_Generator_Mode, p: []byte) {
+	r := cast(^u32)data
+	switch mode {
+	case .Read:
+		p_len := len(p)
+		for i := 0; i < p_len; i += 1 {
+			r^ = ((r^ + 1271) * r^ + 111)
+			p[i] = cast(u8)((r^ / 723) % 256)
+		}
+	case .Reset:
+		return
+	case .Query_Info:
+		return
+	}
+}
+
+@(export)
+init_default_context :: proc "contextless" () {
+	default_context = runtime.default_context()
+	default_context.random_generator.procedure = mito_random_generator_proc
+	default_context.random_generator.data = &rnd_context
+	when (ODIN_ARCH == .wasm32) {
+		context = default_context
+		default_context.allocator = runtime.default_wasm_allocator()
+	}
+}
+
+@(export)
+default_context_ptr :: proc "contextless" () -> ^runtime.Context {
+	return &default_context
+}
+
+// ========================================================
+
 MaxXSpawns :: 9
 MaxYSpawns :: 5
 MaxSpawns :: MaxXSpawns * MaxYSpawns
 
-makeSpawnData :: proc "c" () -> [MaxSpawns]i32 {
+makeSpawnData :: proc() -> [MaxSpawns]i32 {
 	r: [MaxSpawns]i32 = {}
 	for i := 0; i < 3 * MaxSpawns / 4; i += 1 {
 		r[i] = i32(i / 2)
@@ -29,10 +66,10 @@ State :: enum {
 
 P :: 256
 
-p :: #force_inline proc "c" (x: i32, y: i32) -> [2]i32 {
+p :: #force_inline proc(x: i32, y: i32) -> [2]i32 {
 	return {x * P, y * P}
 }
-xy :: #force_inline proc "c" (p: [2]i32) -> (i32, i32) {
+xy :: #force_inline proc(p: [2]i32) -> (i32, i32) {
 	return p[0] / P, p[1] / P
 }
 
@@ -86,22 +123,22 @@ Game :: struct {
 
 g: Game
 
-add :: proc "c" (fl: ^FreeList($Item, $Sz), i: Item) -> bool {
+add :: proc(fl: ^FreeList($Item, $Sz), i: Item) -> bool {
 	if (fl^.count >= len(fl^.items)) do return false
 	fl^.items[fl^.count] = i
 	fl^.count += 1
 	return true
 }
 
-all :: proc "c" (fl: ^FreeList($Item, $Sz)) -> []Item {
+all :: proc(fl: ^FreeList($Item, $Sz)) -> []Item {
 	return fl^.items[0:fl^.count]
 }
 
-reset :: proc "c" (fl: ^FreeList($Item, $Sz)) {
+reset :: proc(fl: ^FreeList($Item, $Sz)) {
 	fl^.count = 0
 }
 
-filter :: proc "c" (fl: ^FreeList($Item, $Sz), fn: proc "c" (_: ^Item) -> bool) {
+filter :: proc(fl: ^FreeList($Item, $Sz), fn: proc(_: ^Item) -> bool) {
 	j: u32 = 0
 	for i: u32 = 0; i < fl^.count; i += 1 {
 		b := &fl^.items[i]
@@ -114,11 +151,11 @@ filter :: proc "c" (fl: ^FreeList($Item, $Sz), fn: proc "c" (_: ^Item) -> bool) 
 	fl^.count = j
 }
 
-setPalette :: proc "c" (f: u32) {
-	c :: proc "c" (r, g, b: u32) -> u32 {
+setPalette :: proc(f: u32) {
+	c :: proc(r, g, b: u32) -> u32 {
 		return r << 16 | g << 8 | b
 	}
-	l :: proc "c" (v0: u32, v1: u32, f: u32) -> u32 {
+	l :: proc(v0: u32, v1: u32, f: u32) -> u32 {
 		return (v0 * f + v1 * (256 - f)) / 256
 	}
 
@@ -133,19 +170,19 @@ setPalette :: proc "c" (f: u32) {
 }
 
 @(export)
-start :: proc "c" () {
+start_context :: proc() {
 	setPalette(0)
 	setState(State.Menu)
 	for &s, i in g.stars do s = i32(((33 * i + 12) * i + 24) * i + 13) % 220
 	SpawnData = makeSpawnData()
 }
 
-setState :: proc "c" (s: State, f: i32 = 0) {
+setState :: proc(s: State, f: i32 = 0) {
 	g.frame = f
 	g.state = s
 }
 
-outline :: proc "c" (t: cstring, x: i32, y: i32) {
+outline :: proc(t: cstring, x: i32, y: i32) {
 	w4.DRAW_COLORS^ = 2
 	w4.text(t, x - 1, y)
 	w4.text(t, x + 1, y)
@@ -155,7 +192,7 @@ outline :: proc "c" (t: cstring, x: i32, y: i32) {
 	w4.text(t, x, y)
 }
 
-mpath :: proc "c" (spawn: [2]i32, start: [2]i32, f: i32) -> [2]i32 {
+mpath :: proc(spawn: [2]i32, start: [2]i32, f: i32) -> [2]i32 {
 	o :: 25
 	su :: 100
 	if f < su {
@@ -166,8 +203,7 @@ mpath :: proc "c" (spawn: [2]i32, start: [2]i32, f: i32) -> [2]i32 {
 	return start + {x, y}
 }
 
-spawn :: proc "c" () {
-	context = runtime.default_context()
+spawn :: proc() {
 	rand.shuffle(SpawnData[:])
 	g.wave += 1
 	for sy := 0; sy < MaxYSpawns; sy += 1 {
@@ -193,7 +229,7 @@ spawn :: proc "c" () {
 	}
 }
 
-make_hparticles :: proc "c" (pos: [2]i32, s: i32 = 1) {
+make_hparticles :: proc(pos: [2]i32, s: i32 = 1) {
 	pf :: 16
 	add(&g.hparticles, Particle{pos, p(0, 200 * s) / 300, pf})
 	add(&g.hparticles, Particle{pos, p(-100, 100 * s) / 300, pf})
@@ -201,7 +237,7 @@ make_hparticles :: proc "c" (pos: [2]i32, s: i32 = 1) {
 	w4.tone(740, 2, 20, w4.Tone_Channel.Triangle)
 }
 
-make_dparticles :: proc "c" (pos: [2]i32) {
+make_dparticles :: proc(pos: [2]i32) {
 	pf :: 12
 	add(&g.dparticles, Particle{pos, p(0, 300) / 300, pf})
 	add(&g.dparticles, Particle{pos, p(-200, 200) / 300, pf})
@@ -212,7 +248,7 @@ make_dparticles :: proc "c" (pos: [2]i32) {
 	w4.tone_complex(240, 100, {2, 5, 15, 0}, 32, w4.Tone_Channel.Noise)
 }
 
-drawStars :: proc "c" () {
+drawStars :: proc() {
 	w4.DRAW_COLORS^ = 0x20
 	w4.blit(&moon[0], 100, 10, moon_width, moon_height, moon_flags)
 	w4.DRAW_COLORS^ = 2
@@ -227,7 +263,7 @@ drawStars :: proc "c" () {
 	}
 }
 
-draw_ship :: proc "c" (o: ^PlayerShip) {
+draw_ship :: proc(o: ^PlayerShip) {
 	if o.sf == 0 || g.frame & 2 == 0 {
 		if o.dx == 0 {
 			w4.blit(&ship0[0], xy(o.pos - p(4, 4)), ship0_width, ship0_height, ship0_flags)
@@ -238,7 +274,7 @@ draw_ship :: proc "c" (o: ^PlayerShip) {
 	}
 }
 
-draw_enemy :: proc "c" (o: ^EnemyShip) {
+draw_enemy :: proc(o: ^EnemyShip) {
 	x, y := xy(o.cpos - p(4, 4))
 	w4.blit(
 		x & 8 == 0 ? &badguy0[0] : &badguy1[0],
@@ -255,10 +291,10 @@ draw :: proc {
 	draw_enemy,
 }
 
-update_ship :: proc "c" (o: ^PlayerShip) {
+update_ship :: proc(o: ^PlayerShip) {
 	if (o.cd > 0) do o.cd -= 1
 	if (o.sf > 0) do o.sf -= 1
-	shoot :: proc "c" (o: ^PlayerShip, dy: i32) {
+	shoot :: proc(o: ^PlayerShip, dy: i32) {
 		if (o.cd == 0 && g.pbullets.count < len(g.pbullets.items)) {
 			o.cd = 14
 			w4.tone(940, 2, 2, w4.Tone_Channel.Pulse1)
@@ -281,9 +317,7 @@ update_ship :: proc "c" (o: ^PlayerShip) {
 	}
 }
 
-update_gameplay :: proc "c" (playerAlive: bool) {
-	context = runtime.default_context()
-
+update_gameplay :: proc(playerAlive: bool) {
 	gameOn := playerAlive && g.ship.lifes >= 0
 
 	if (gameOn) {
@@ -364,7 +398,7 @@ update_gameplay :: proc "c" (playerAlive: bool) {
 		}
 	}
 
-	fb := proc "c" (b: ^Bullet) -> bool {
+	fb := proc(b: ^Bullet) -> bool {
 		b.pos += b.speed
 		return b.active && b.pos[0] > 0 && b.pos[1] > 0 && b.pos[0] < 160 * P && b.pos[1] < 160 * P
 	}
@@ -372,11 +406,11 @@ update_gameplay :: proc "c" (playerAlive: bool) {
 	filter(&g.ebullets, fb)
 	filter(&g.pbullets, fb)
 
-	filter(&g.enemies, proc "c" (e: ^EnemyShip) -> bool {
+	filter(&g.enemies, proc(e: ^EnemyShip) -> bool {
 		return e.hp > 0
 	})
 
-	updatep := proc "c" (p: ^Particle) -> bool {
+	updatep := proc(p: ^Particle) -> bool {
 		p.pos += p.speed
 		p.tl -= 1
 		return p.tl > 0
@@ -404,11 +438,11 @@ update_gameplay :: proc "c" (playerAlive: bool) {
 	for i in 0 ..< g.ship.lifes do w4.rect(5 + i * 4, 5, 3, 3)
 }
 
-update_game :: proc "c" () {
+update_game :: proc() {
 	update_gameplay(true)
 }
 
-update_death :: proc "c" () {
+update_death :: proc() {
 	if g.frame > g.endFrame {
 		setPalette(0)
 		setState(State.GameOver)
@@ -418,7 +452,7 @@ update_death :: proc "c" () {
 	}
 }
 
-update_menu :: proc "c" () {
+update_menu :: proc() {
 	if (g.frame <= 32) {
 		setPalette(u32((32 - g.frame) * 8))
 	}
@@ -439,7 +473,7 @@ update_menu :: proc "c" () {
 	if g.frame % 32 < 24 do w4.text("press \x80 to start", 16, 106)
 }
 
-update_gameover :: proc "c" () {
+update_gameover :: proc() {
 	nbFrames :: 300
 	if (g.frame <= 32) {
 		setPalette(u32((32 - g.frame) * 8))
@@ -452,8 +486,9 @@ update_gameover :: proc "c" () {
 }
 
 @(export)
-update :: proc "c" () {
+update_context :: proc() {
 	g.frame += 1
+	//g.frame += rand.int31() % 4
 	switch g.state {
 	case State.Menu:
 		update_menu()
